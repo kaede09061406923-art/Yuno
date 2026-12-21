@@ -1994,21 +1994,36 @@ B2('start').disabled=!(st==='prep'||st==='over');B2('start').textContent=st==='o
 $('#bgg').classList.toggle('cpu',!pvp);$('#bgg').classList.toggle('c4',game==='c');
 requestAnimationFrame(fit)}
 /* 期待勝率(下側=席0)。表示は将棋モードと同じ形式 */
-let wrV=.5,wrT=.5,wrR=0,evC=null,evN=0;
+let wrV=.5,wrT=.5,wrR=0,evN=0;
 function wrShow(){const m=Math.round(wrV*1000);[['#bgwm',m,0],['#bgwo',1000-m,1]].forEach(([id,v,s])=>{const e=$(id);if(!e.querySelector('.pt'))e.innerHTML='<span></span><span class="pt"><svg viewBox="0 0 28 40"><circle cx="14" cy="11" r="9"/><path d="M23 11C23 20 18 27 11 30L9.500 27C13 25 15 22 14 19Z"/></svg></span><span></span>';
 const [n,d]=(v/10).toFixed(1).split('.');e.children[0].textContent=n;e.children[2].textContent=d+'%';e.children[1].classList.toggle('cm',!!cheat[s])})}
 function wrAnim(){const d=wrT-wrV;wrV=Math.abs(d)<.002?wrT:wrV+d*.12;wrShow();wrR=wrV===wrT?0:requestAnimationFrame(wrAnim)}
 function wrSet(v,now){wrT=v;if(now){evN++;wrV=v;wrShow()}else if(!wrR)wrAnim()}
-let wrH=[500],wrG=0,evEG=null,evQ=Promise.resolve();
+let wrH=[500],wrG=0,evEG=null,evQ=Promise.resolve(),evKey='',evC=null;
 const wrPly=()=>game==='o'?kif.length:B.reduce((n,v)=>n+(v?1:0),0);
-function evalWR(){const n=++evN,g=wrG,k=wrPly(),p=turn,first=own[0],snap=Int8Array.from(B);
-const out=(q)=>{if(g!==wrG||(st==='over'&&k>=wrPly()))return;q=Math.max(.001,Math.min(.999,first===p?q:1-q));wrH[k]=q*1000;if(n===evN&&st==='play')wrSet(q)};
-const sig=s=>{const K=game==='o'?(k<20?8:k<40?6.5:k<50?5:4):(k<20?600:k<40?500:400);return 1/(1+Math.exp(-Math.max(-10*K,Math.min(10*K,s))/K))};
-if(game==='o'){evQ=evQ.then(async()=>{if(g!==wrG)return;const E=evEG&&!evEG.dead?evEG:(evEG=mkEG());
-for(const lv of [1,3,5,7,9,11,13]){E.score=null;await E.req(Array.from(snap,v=>v?v-1:-1),lv,p-1);if(g!==wrG)return;if(E.score!=null)out(sig(E.score));else if(lv===1)out(sig(oNegFB(snap,p,4,-1e9,1e9,0)/15));
-if(n!==evN&&lv>=5)break}}).catch(()=>{})}
-else{if(evC)evC.terminate();try{const w=evC=new Worker(URL.createObjectURL(new Blob([$('#c4-js').textContent,';\nonmessage=function(e){var d=e.data;d.opt.onIter=function(s){postMessage({score:s,part:1})};postMessage({score:search(d.cells,d.p,d.opt).score})};'],{type:'text/javascript'})));
-w.onmessage=e=>{out(sig(e.data.score));if(!e.data.part)w.terminate()};w.postMessage({cells:Array.from(snap),p,opt:{mode:'max',time:4000}})}catch(e){}}}
+/* 評価値(手番側から見た値)→手番側の勝率。局面が進むほど傾きを急にする */
+function wrSig(s,k,empty){const K=game==='o'?(empty>44?8:empty>30?6.5:empty>20?5:empty>12?3:1.2):(k<20?160:k<40?140:120);
+return 1/(1+Math.exp(-Math.max(-12*K,Math.min(12*K,s))/K))}
+/* 手が進んだ直後(after)と手番開始時(next)の両方から呼ばれる。同じ局面は1回だけ計算 */
+function evalWR(force){if(!B||st!=='play')return;const k=wrPly(),p=turn,key=wrG+':'+k+':'+p;if(!force&&key===evKey)return;evKey=key;
+const n=++evN,g=wrG,first=own[0],snap=Int8Array.from(B),empty=snap.reduce((x,v)=>x+(v?0:1),0);
+const alive=()=>g===wrG&&n===evN;
+const out=(s,src)=>{if(g!==wrG||(st==='over'&&k>=wrPly()))return;let q=wrSig(s,k,empty);q=Math.max(.001,Math.min(.999,first===p?q:1-q));wrH[k]=q*1000;if(n===evN&&st==='play')wrSet(q)};
+if(game==='o'){
+/* Egaroucid を浅い読みから順に深くしながら、読みが進むたびに表示を更新する。使えなければ自前の探索 */
+const fallback=async()=>{for(const d of [2,4,6,8]){if(!alive())return;await new Promise(r=>setTimeout(r,0));if(!alive())return;out(oNegFB(snap,p,d,-1e9,1e9,0)/15)}};
+evQ=evQ.then(async()=>{if(g!==wrG)return;const E=evEG&&!evEG.dead?evEG:(evEG=mkEG());
+const lvs=[1,3,5,7,9,11,13];if(empty<=22)lvs.push(15);let got=0;
+for(const lv of lvs){if(g!==wrG)return;if(!alive()&&lv>=5)break;E.score=null;await E.req(Array.from(snap,v=>v?v-1:-1),lv,p-1);if(g!==wrG)return;
+if(E.score!=null){got++;if(alive()||lv<5)out(E.score)}else if(E.dead)break}
+if(!got&&alive())await fallback()}).catch(()=>{if(alive())fallback()})}
+else{
+const part=s=>{if(alive())out(s)};
+const inline=()=>setTimeout(()=>{if(!alive())return;try{if(!c4Fn)c4Fn=new Function($('#c4-js').textContent+';return search')();const r=c4Fn(Array.from(snap),p,{mode:'max',time:700,onIter:s=>{if(alive())out(s)}});if(alive())out(r.score)}catch(e){}},30);
+if(evC){try{evC.terminate()}catch(e){}evC=null}
+try{const w=evC=new Worker(URL.createObjectURL(new Blob([$('#c4-js').textContent,';\nonmessage=function(e){var d=e.data;d.opt.onIter=function(s){postMessage({score:s,part:1})};postMessage({score:search(d.cells,d.p,d.opt).score})};'],{type:'text/javascript'})));
+w.onmessage=e=>{part(e.data.score);if(!e.data.part)try{w.terminate()}catch(x){}};w.onerror=()=>{try{w.terminate()}catch(x){}inline()};
+w.postMessage({cells:Array.from(snap),p,opt:{mode:'max',time:4000}})}catch(e){inline()}}}
 /* 対局後の期待勝率グラフ(将棋モードと同じ描画)。rot=上側の人から見る */
 function bgGraph(rot,back){const N=wrPly(),vals=[];let pv=500;for(let i=0;i<=N;i++){if(wrH[i]!==undefined)pv=wrH[i];vals.push(rot?1000-pv:pv)}
 modal('<div class="mt">期待勝率の推移</div><div class="dim">あなたの期待勝率</div><canvas id="bgwrc" style="width:100%;height:220px;margin-top:8px;border-radius:14px;background:#000;display:block"></canvas>',[['戻る',back]],rot?1:0);
@@ -2082,7 +2097,7 @@ function marks(){const lm=game==='o'&&humanTurn()?new Set(oMoves(B,turn)):null;c
 
 /* ---------- 対局の進行 ---------- */
 function newGame(){tok++;cancelCheat();[rouT].forEach(a=>a.forEach(clearTimeout));rouT=[];clearTimeout(nextT);clearTimeout(endT);fin=0;$('#bgmd').style.display='none';
-st='prep';busy=0;auto=0;cheat=[0,0];own=[2,1];turn=1;last=-1;winL=null;hint=-1;kif=[];B=game==='o'?oInit():new Int8Array(225);wrH=[500];wrG++;wrSet(.5,1);
+st='prep';busy=0;auto=0;cheat=[0,0];own=[2,1];turn=1;last=-1;winL=null;hint=-1;kif=[];B=game==='o'?oInit():new Int8Array(225);wrH=[500];wrG++;evKey='';wrSet(.5,1);
 build();setLamp(0,0,300);marks();ui()}
 function enter(g,p){game=g;pvp=p;bshow('bgg');newGame();if(game==='o'&&!pvp&&!cpuEG)cpuEG=mkEG();if(game==='c'&&!pvp&&!cpuC4)cpuC4=mkC4()}
 function leave(){tok++;cancelCheat();rouT.forEach(clearTimeout);rouT=[];clearTimeout(nextT);clearTimeout(endT);fin=0;st='idle';$('#bgmd').style.display='none';
@@ -2115,7 +2130,7 @@ if(w){winL=w;busy=1;fin=1;st='play';chTok++;hint=-1;lights();marks();ui();endT=s
 if(B.every(v=>v)){busy=1;fin=1;ui();endT=setTimeout(()=>end(-1,'引き分け（盤面が埋まりました）'),600);return true}
 return after(fast?120:700)}}
 function after(ms){chTok++;hint=-1;lights();if(chEG||chC4){/* 手が進んだので古い読みは破棄 */cancelCheat()}
-turn=3-turn;busy=1;marks();ui();nextT=setTimeout(next,ms);return true}
+turn=3-turn;busy=1;marks();ui();evalWR();nextT=setTimeout(next,ms);return true}
 function endO(){let a=0,b=0;for(let i=0;i<64;i++){if(B[i]===1)a++;else if(B[i]===2)b++}
 const e=64-a-b;let w=-1,sa=a,sb=b;if(a>b){w=own.indexOf(1);sa+=e}else if(b>a){w=own.indexOf(2);sb+=e}
 end(w,`黒 ${a}${e&&a>b?`（空き${e}を加えて${sa}）`:''} 対 白 ${b}${e&&b>a?`（空き${e}を加えて${sb}）`:''}`)}
